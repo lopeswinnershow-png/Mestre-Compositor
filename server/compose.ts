@@ -75,7 +75,10 @@ function sanitizeErrorText(text: string): string {
 }
 
 function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.mestrecomp;
+  const apiKey =
+    process.env.GEMINI_API_KEY ||
+    process.env.mestrecomp ||
+    process.env.VITE_GEMINI_API_KEY;
   if (!apiKey || apiKey === 'undefined' || apiKey.trim() === '') {
     throw Object.assign(
       new Error('A chave da API Gemini não está configurada no servidor. Verifique a configuração em Settings > Secrets.'),
@@ -84,7 +87,7 @@ function createGeminiClient(): GoogleGenAI {
   }
 
   return new GoogleGenAI({
-    apiKey,
+    apiKey: apiKey.trim(),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',

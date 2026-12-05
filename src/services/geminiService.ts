@@ -1,3 +1,26 @@
+function extractErrorMessage(payload: unknown, status: number): string {
+  if (payload && typeof payload === 'object') {
+    const record = payload as Record<string, unknown>;
+    if (typeof record.error === 'string' && record.error.trim() !== '') {
+      return record.error;
+    }
+    if (record.error && typeof record.error === 'object') {
+      const errObj = record.error as Record<string, unknown>;
+      const detail =
+        typeof errObj.message === 'string' && errObj.message.trim() !== ''
+          ? errObj.message
+          : typeof errObj.code === 'string'
+            ? errObj.code
+            : JSON.stringify(errObj);
+      return `Erro no servidor (HTTP ${status}): ${detail}`;
+    }
+    if (typeof record.message === 'string' && record.message.trim() !== '') {
+      return record.message;
+    }
+  }
+  return `Ocorreu um erro de conexão com a inteligência artificial (HTTP ${status}). Tente novamente.`;
+}
+
 export async function generateComposition(input: string, referenceLink?: string) {
   let response: Response;
 
@@ -20,7 +43,7 @@ export async function generateComposition(input: string, referenceLink?: string)
   }
 
   const rawText = await response.text();
-  let data: any = null;
+  let data: unknown = null;
   try {
     data = rawText ? JSON.parse(rawText) : null;
   } catch {
@@ -38,10 +61,7 @@ export async function generateComposition(input: string, referenceLink?: string)
   }
 
   if (!response.ok) {
-    throw new Error(
-      data?.error ||
-        `Ocorreu um erro de conexão com a inteligência artificial (HTTP ${response.status}). Tente novamente.`
-    );
+    throw new Error(extractErrorMessage(data, response.status));
   }
 
   return data;
