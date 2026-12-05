@@ -134,12 +134,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  const apiKey =
+  const rawApiKey =
     process.env.GEMINI_API_KEY ||
     process.env.mestrecomp ||
     process.env.VITE_GEMINI_API_KEY;
 
-  if (!apiKey || apiKey === 'undefined' || apiKey.trim() === '') {
+  if (!rawApiKey || rawApiKey === 'undefined' || rawApiKey.trim() === '') {
     sendJson(res, 500, {
       error:
         'A chave da API Gemini não está configurada no servidor da Vercel. Adicione GEMINI_API_KEY em Settings > Environment Variables e faça um Redeploy.',
@@ -147,14 +147,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  const ai = new GoogleGenAI({
-    apiKey: apiKey.trim(),
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  const cleanApiKey = rawApiKey.trim().replace(/^["']|["']$/g, '').trim();
 
   let finalInput = body.input;
   if (typeof body.referenceLink === 'string' && body.referenceLink.trim() !== '') {
@@ -162,111 +155,140 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     finalInput += `\n\n=== INSTRUÇÃO ESPECIAL DE REFERÊNCIA ===\nLink de Referência: ${sanitizedLink}\n\nA partir do LINK da música de referência fornecido, realize uma análise técnica exaustiva para extrair os seguintes parâmetros: Andamento (BPM), Tonalidade, Modo Musical (incluindo modos gregos se identificáveis), Estilo/Gênero, Estrutura Melódica e Composição.\n\nNa análise da letra, identifique a estrutura de rimas utilizada (perfeitas, parelhas, alternadas ou concatenadas). Caso algum dado técnico não possa ser inferido com total segurança, declare explicitamente a limitação.\n\nREGRAS DE PROTEÇÃO AUTORAL: É terminantemente proibido reproduzir trechos da letra original, melodias específicas, hooks, frases marcantes ou qualquer elemento que configure plágio ou derivação direta. A análise deve ser puramente técnica e abstrata.\n\nRESULTADO ESPERADO: Após o diagnóstico, gere um comando para a criação de uma nova música original. Esta nova obra deve ser inspirada apenas na atmosfera, energia e estrutura técnica da referência, garantindo uma composição inédita, segura e com identidade própria, sem qualquer imitação da obra original.`;
   }
 
+  const clientModes: Array<{ label: string; vertexai: boolean; models: string[] }> =
+    cleanApiKey.startsWith('AQ.')
+      ? [
+          { label: 'Gemini API', vertexai: false, models: CANDIDATE_MODELS },
+          {
+            label: 'Vertex AI Express',
+            vertexai: true,
+            models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+          },
+        ]
+      : [{ label: 'Gemini API', vertexai: false, models: CANDIDATE_MODELS }];
+
   let lastError: unknown = null;
 
-  for (const modelName of CANDIDATE_MODELS) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: [{ parts: [{ text: finalInput }] }],
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                musicName: { type: Type.STRING },
-                lyrics: { type: Type.STRING },
-                stylePrompt: { type: Type.STRING },
-                stylePromptStudio: { type: Type.STRING },
-                excludeStyles: { type: Type.STRING },
-                weirdness: { type: Type.INTEGER },
-                styleInfluence: { type: Type.INTEGER },
-                persona: { type: Type.STRING },
-                productionSummary: {
-                  type: Type.OBJECT,
-                  properties: {
-                    vocal: { type: Type.STRING },
-                    instrumental: { type: Type.STRING },
+  for (const mode of clientModes) {
+    const ai = new GoogleGenAI({
+      apiKey: cleanApiKey,
+      ...(mode.vertexai ? { vertexai: true } : {}),
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    for (const modelName of mode.models) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ parts: [{ text: finalInput }] }],
+            config: {
+              systemInstruction: SYSTEM_INSTRUCTION,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  musicName: { type: Type.STRING },
+                  lyrics: { type: Type.STRING },
+                  stylePrompt: { type: Type.STRING },
+                  stylePromptStudio: { type: Type.STRING },
+                  excludeStyles: { type: Type.STRING },
+                  weirdness: { type: Type.INTEGER },
+                  styleInfluence: { type: Type.INTEGER },
+                  persona: { type: Type.STRING },
+                  productionSummary: {
+                    type: Type.OBJECT,
+                    properties: {
+                      vocal: { type: Type.STRING },
+                      instrumental: { type: Type.STRING },
+                    },
+                    required: ['vocal', 'instrumental'],
                   },
-                  required: ['vocal', 'instrumental'],
                 },
+                required: [
+                  'musicName',
+                  'lyrics',
+                  'stylePrompt',
+                  'stylePromptStudio',
+                  'excludeStyles',
+                  'weirdness',
+                  'styleInfluence',
+                  'persona',
+                  'productionSummary',
+                ],
               },
-              required: [
-                'musicName',
-                'lyrics',
-                'stylePrompt',
-                'stylePromptStudio',
-                'excludeStyles',
-                'weirdness',
-                'styleInfluence',
-                'persona',
-                'productionSummary',
-              ],
             },
-          },
-        });
+          });
 
-        const text = response.text;
-        if (!text) {
-          throw new Error('O modelo não retornou nenhum conteúdo.');
-        }
+          const text = response.text;
+          if (!text) {
+            throw new Error('O modelo não retornou nenhum conteúdo.');
+          }
 
-        const cleanJson = text.replace(/```json\n?|```/g, '').trim();
-        const parsed = JSON.parse(cleanJson) as Record<string, unknown>;
-        sendJson(res, 200, parsed);
-        return;
-      } catch (error) {
-        lastError = error;
-        const errorMsg = sanitizeErrorText(
-          error instanceof Error
-            ? error.message
-            : typeof error === 'string'
-              ? error
-              : JSON.stringify(error)
-        );
+          const cleanJson = text.replace(/```json\n?|```/g, '').trim();
+          const parsed = JSON.parse(cleanJson) as Record<string, unknown>;
+          sendJson(res, 200, parsed);
+          return;
+        } catch (error) {
+          lastError = error;
+          const errorMsg = sanitizeErrorText(
+            error instanceof Error
+              ? error.message
+              : typeof error === 'string'
+                ? error
+                : JSON.stringify(error)
+          );
 
-        const isFatalKeyError =
-          errorMsg.includes('CONSUMER_SUSPENDED') ||
-          errorMsg.includes('API_KEY_INVALID') ||
-          errorMsg.includes('API key not valid') ||
-          errorMsg.includes('has been suspended');
+          const isFatalKeyError =
+            errorMsg.includes('CONSUMER_SUSPENDED') ||
+            errorMsg.includes('API_KEY_INVALID') ||
+            errorMsg.includes('API key not valid') ||
+            errorMsg.includes('has been suspended');
 
-        if (isFatalKeyError) {
+          if (isFatalKeyError) {
+            break;
+          }
+
+          const isQuotaOrBusy =
+            errorMsg.includes('429') ||
+            errorMsg.includes('Quota exceeded') ||
+            errorMsg.includes('RESOURCE_EXHAUSTED');
+          if (isQuotaOrBusy) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            break;
+          }
+
+          const isTemporaryBusy =
+            errorMsg.includes('503') ||
+            errorMsg.includes('high demand') ||
+            errorMsg.includes('UNAVAILABLE') ||
+            errorMsg.includes('overloaded');
+          if (isTemporaryBusy && attempt === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
+
           break;
         }
+      }
 
-        const isQuotaOrBusy =
-          errorMsg.includes('429') ||
-          errorMsg.includes('Quota exceeded') ||
-          errorMsg.includes('RESOURCE_EXHAUSTED');
-        if (isQuotaOrBusy) {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          break;
-        }
-
-        const isTemporaryBusy =
-          errorMsg.includes('503') ||
-          errorMsg.includes('high demand') ||
-          errorMsg.includes('UNAVAILABLE') ||
-          errorMsg.includes('overloaded');
-        if (isTemporaryBusy && attempt === 1) {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          continue;
-        }
-
+      const generalMsg = sanitizeErrorText(lastError instanceof Error ? lastError.message : '');
+      if (
+        generalMsg.includes('CONSUMER_SUSPENDED') ||
+        generalMsg.includes('API_KEY_INVALID') ||
+        generalMsg.includes('API key not valid') ||
+        generalMsg.includes('has been suspended')
+      ) {
         break;
       }
     }
 
-    const generalMsg = sanitizeErrorText(lastError instanceof Error ? lastError.message : '');
-    if (
-      generalMsg.includes('CONSUMER_SUSPENDED') ||
-      generalMsg.includes('API_KEY_INVALID') ||
-      generalMsg.includes('API key not valid') ||
-      generalMsg.includes('has been suspended')
-    ) {
+    const modeMsg = sanitizeErrorText(lastError instanceof Error ? lastError.message : '');
+    if (modeMsg.includes('CONSUMER_SUSPENDED') || modeMsg.includes('has been suspended')) {
       break;
     }
   }

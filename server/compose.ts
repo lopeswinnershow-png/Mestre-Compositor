@@ -74,20 +74,24 @@ function sanitizeErrorText(text: string): string {
   return text.replace(/(?:AIza|AQ\.)[0-9A-Za-z_-]+/g, '[API_KEY]');
 }
 
-function createGeminiClient(): GoogleGenAI {
-  const apiKey =
+function getCleanApiKey(): string {
+  const rawKey =
     process.env.GEMINI_API_KEY ||
     process.env.mestrecomp ||
     process.env.VITE_GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'undefined' || apiKey.trim() === '') {
+  if (!rawKey || rawKey === 'undefined' || rawKey.trim() === '') {
     throw Object.assign(
       new Error('A chave da API Gemini não está configurada no servidor. Verifique a configuração em Settings > Secrets.'),
       { statusCode: 500 }
     );
   }
+  return rawKey.trim().replace(/^["']|["']$/g, '').trim();
+}
 
+function createGeminiClient(apiKey: string, useVertexAI: boolean): GoogleGenAI {
   return new GoogleGenAI({
-    apiKey: apiKey.trim(),
+    apiKey,
+    ...(useVertexAI ? { vertexai: true } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -97,131 +101,152 @@ function createGeminiClient(): GoogleGenAI {
 }
 
 export async function generateCompositionOnServer(input: string, referenceLink?: string) {
-  const ai = createGeminiClient();
+  const apiKey = getCleanApiKey();
 
   let finalInput = input;
   if (referenceLink && referenceLink.trim() !== '') {
     finalInput += `\n\n=== INSTRUÇÃO ESPECIAL DE REFERÊNCIA ===\nLink de Referência: ${referenceLink.trim()}\n\nA partir do LINK da música de referência fornecido, realize uma análise técnica exaustiva para extrair os seguintes parâmetros: Andamento (BPM), Tonalidade, Modo Musical (incluindo modos gregos se identificáveis), Estilo/Gênero, Estrutura Melódica e Composição.\n\nNa análise da letra, identifique a estrutura de rimas utilizada (perfeitas, parelhas, alternadas ou concatenadas). Caso algum dado técnico não possa ser inferido com total segurança, declare explicitamente a limitação.\n\nREGRAS DE PROTEÇÃO AUTORAL: É terminantemente proibido reproduzir trechos da letra original, melodias específicas, hooks, frases marcantes ou qualquer elemento que configure plágio ou derivação direta. A análise deve ser puramente técnica e abstrata.\n\nRESULTADO ESPERADO: Após o diagnóstico, gere um comando para a criação de uma nova música original. Esta nova obra deve ser inspirada apenas na atmosfera, energia e estrutura técnica da referência, garantindo uma composição inédita, segura e com identidade própria, sem qualquer imitação da obra original.`;
   }
 
+  const clientModes: Array<{ label: string; vertexai: boolean; models: string[] }> =
+    apiKey.startsWith('AQ.')
+      ? [
+          { label: 'Gemini API', vertexai: false, models: CANDIDATE_MODELS },
+          {
+            label: 'Vertex AI Express',
+            vertexai: true,
+            models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+          },
+        ]
+      : [{ label: 'Gemini API', vertexai: false, models: CANDIDATE_MODELS }];
+
   let lastError: unknown = null;
 
-  for (const modelName of CANDIDATE_MODELS) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: [{ parts: [{ text: finalInput }] }],
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                musicName: { type: Type.STRING },
-                lyrics: { type: Type.STRING },
-                stylePrompt: { type: Type.STRING },
-                stylePromptStudio: { type: Type.STRING },
-                excludeStyles: { type: Type.STRING },
-                weirdness: { type: Type.INTEGER },
-                styleInfluence: { type: Type.INTEGER },
-                persona: { type: Type.STRING },
-                productionSummary: {
-                  type: Type.OBJECT,
-                  properties: {
-                    vocal: { type: Type.STRING },
-                    instrumental: { type: Type.STRING },
-                  },
-                  required: ['vocal', 'instrumental'],
-                },
-              },
-              required: [
-                'musicName',
-                'lyrics',
-                'stylePrompt',
-                'stylePromptStudio',
-                'excludeStyles',
-                'weirdness',
-                'styleInfluence',
-                'persona',
-                'productionSummary',
-              ],
-            },
-          },
-        });
+  for (const mode of clientModes) {
+    const ai = createGeminiClient(apiKey, mode.vertexai);
 
-        const text = response.text;
-        if (!text) {
-          throw new Error('O modelo não retornou nenhum conteúdo.');
-        }
-
-        const cleanJson = text.replace(/```json\n?|```/g, '').trim();
-
+    for (const modelName of mode.models) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
         try {
-          return JSON.parse(cleanJson);
-        } catch (parseError) {
-          const message = parseError instanceof Error ? parseError.message : String(parseError);
-          console.error('JSON Parse Error:', parseError, 'Raw response:', text);
-          throw Object.assign(
-            new Error(
-              `Erro ao interpretar a resposta da IA. O modelo gerou um formato inválido. Tente novamente. Detalhes: ${message}`
-            ),
-            { statusCode: 502 }
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ parts: [{ text: finalInput }] }],
+            config: {
+              systemInstruction: SYSTEM_INSTRUCTION,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  musicName: { type: Type.STRING },
+                  lyrics: { type: Type.STRING },
+                  stylePrompt: { type: Type.STRING },
+                  stylePromptStudio: { type: Type.STRING },
+                  excludeStyles: { type: Type.STRING },
+                  weirdness: { type: Type.INTEGER },
+                  styleInfluence: { type: Type.INTEGER },
+                  persona: { type: Type.STRING },
+                  productionSummary: {
+                    type: Type.OBJECT,
+                    properties: {
+                      vocal: { type: Type.STRING },
+                      instrumental: { type: Type.STRING },
+                    },
+                    required: ['vocal', 'instrumental'],
+                  },
+                },
+                required: [
+                  'musicName',
+                  'lyrics',
+                  'stylePrompt',
+                  'stylePromptStudio',
+                  'excludeStyles',
+                  'weirdness',
+                  'styleInfluence',
+                  'persona',
+                  'productionSummary',
+                ],
+              },
+            },
+          });
+
+          const text = response.text;
+          if (!text) {
+            throw new Error('O modelo não retornou nenhum conteúdo.');
+          }
+
+          const cleanJson = text.replace(/```json\n?|```/g, '').trim();
+
+          try {
+            return JSON.parse(cleanJson);
+          } catch (parseError) {
+            const message = parseError instanceof Error ? parseError.message : String(parseError);
+            console.error('JSON Parse Error:', parseError, 'Raw response:', text);
+            throw Object.assign(
+              new Error(
+                `Erro ao interpretar a resposta da IA. O modelo gerou um formato inválido. Tente novamente. Detalhes: ${message}`
+              ),
+              { statusCode: 502 }
+            );
+          }
+        } catch (error) {
+          lastError = error;
+          const errorMsg = sanitizeErrorText(
+            error instanceof Error
+              ? error.message
+              : typeof error === 'string'
+                ? error
+                : JSON.stringify(error)
           );
-        }
-      } catch (error) {
-        lastError = error;
-        const errorMsg = sanitizeErrorText(
-          error instanceof Error
-            ? error.message
-            : typeof error === 'string'
-              ? error
-              : JSON.stringify(error)
-        );
 
-        const isFatalKeyError =
-          errorMsg.includes('CONSUMER_SUSPENDED') ||
-          errorMsg.includes('API_KEY_INVALID') ||
-          errorMsg.includes('API key not valid') ||
-          errorMsg.includes('has been suspended');
+          const isFatalKeyError =
+            errorMsg.includes('CONSUMER_SUSPENDED') ||
+            errorMsg.includes('API_KEY_INVALID') ||
+            errorMsg.includes('API key not valid') ||
+            errorMsg.includes('has been suspended');
 
-        if (isFatalKeyError) {
+          if (isFatalKeyError) {
+            break;
+          }
+
+          const isQuotaOrBusy =
+            errorMsg.includes('429') ||
+            errorMsg.includes('Quota exceeded') ||
+            errorMsg.includes('RESOURCE_EXHAUSTED');
+          if (isQuotaOrBusy) {
+            console.warn(`[${mode.label}] Modelo ${modelName} atingiu limite de cota temporário. Tentando próximo modelo...`);
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            break;
+          }
+
+          const isTemporaryBusy =
+            errorMsg.includes('503') ||
+            errorMsg.includes('high demand') ||
+            errorMsg.includes('UNAVAILABLE') ||
+            errorMsg.includes('overloaded');
+          if (isTemporaryBusy && attempt === 1) {
+            console.warn(`[${mode.label}] Modelo ${modelName} ocupado (tentativa 1). Aguardando 1.5s...`);
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
+
+          console.warn(`[${mode.label}] Modelo ${modelName} falhou (${errorMsg.slice(0, 120)}). Tentando próximo modelo...`);
           break;
         }
+      }
 
-        const isQuotaOrBusy =
-          errorMsg.includes('429') ||
-          errorMsg.includes('Quota exceeded') ||
-          errorMsg.includes('RESOURCE_EXHAUSTED');
-        if (isQuotaOrBusy) {
-          console.warn(`Modelo ${modelName} atingiu limite de cota temporário. Tentando próximo modelo...`);
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          break;
-        }
-
-        const isTemporaryBusy =
-          errorMsg.includes('503') ||
-          errorMsg.includes('high demand') ||
-          errorMsg.includes('UNAVAILABLE') ||
-          errorMsg.includes('overloaded');
-        if (isTemporaryBusy && attempt === 1) {
-          console.warn(`Modelo ${modelName} ocupado (tentativa 1). Aguardando 1.5s...`);
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          continue;
-        }
-
-        console.warn(`Modelo ${modelName} falhou (${errorMsg.slice(0, 120)}). Tentando próximo modelo...`);
+      const generalMsg = sanitizeErrorText(lastError instanceof Error ? lastError.message : '');
+      if (
+        generalMsg.includes('CONSUMER_SUSPENDED') ||
+        generalMsg.includes('API_KEY_INVALID') ||
+        generalMsg.includes('API key not valid') ||
+        generalMsg.includes('has been suspended')
+      ) {
         break;
       }
     }
 
-    const generalMsg = sanitizeErrorText(lastError instanceof Error ? lastError.message : '');
-    if (
-      generalMsg.includes('CONSUMER_SUSPENDED') ||
-      generalMsg.includes('API_KEY_INVALID') ||
-      generalMsg.includes('API key not valid') ||
-      generalMsg.includes('has been suspended')
-    ) {
+    const modeMsg = sanitizeErrorText(lastError instanceof Error ? lastError.message : '');
+    if (modeMsg.includes('CONSUMER_SUSPENDED') || modeMsg.includes('has been suspended')) {
       break;
     }
   }
