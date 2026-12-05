@@ -18,8 +18,10 @@ Sua tarefa é seguir rigorosamente a estrutura de entrada fornecida e gerar uma 
 1. **Letra Original:** 100% nova, estruturada profissionalmente.
    - **ESPAÇAMENTO:** Use DUAS quebras de linha entre cada seção ([Intro], [Verse], [Chorus], etc.).
    - **ESTRUTURA:** Cada seção deve ser claramente identificada.
-2. **Anotações Inline:** Cada seção DEVE incluir anotações técnicas ANTES dos versos daquela seção.
-   - Formato: [Vocal: ...][Instrumental: ...][Dinâmica: ...]
+2. **Anotações Inline (OBRIGATORIAMENTE EM INGLÊS):** Cada seção DEVE incluir anotações técnicas ANTES dos versos daquela seção.
+   - **IDIOMA DOS PARÂMETROS EM COLCHETES (CRÍTICO):** TODOS os marcadores de seção (ex: [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Bridge], [Outro]) e TODOS os parâmetros técnicos dentro de colchetes na letra DEVEM ser escritos **100% EM INGLÊS**, independentemente do idioma da letra. NUNCA escreva nenhum parâmetro entre colchetes em português (use "Dynamics", nunca "Dinâmica").
+   - Formato obrigatório em inglês: [Vocal: ...][Instrumental: ...][Dynamics: ...]
+   - Exemplo correto: [Vocal: Soft intimate female vocal, natural breath, devotional delivery][Instrumental: Warm atmospheric pad, gentle gospel piano motif, subtle sub bass][Dynamics: Low, intimate, gradual build]
    - As anotações devem estar em sua própria linha, logo abaixo do marcador de seção.
 3. **Consistência Tonal:** Mantenha coerência com o estilo/artista.
 4. **Resumo de Produção:** Após a letra, forneça um resumo detalhado de Vocal e Instrumental em Português (PT-BR).
@@ -28,7 +30,7 @@ Sua tarefa é seguir rigorosamente a estrutura de entrada fornecida e gerar uma 
 - NUNCA gere blocos de texto maciços.
 - Use quebras de linha frequentes para facilitar a leitura e o canto.
 - Garanta que as tags de seção (ex: [Chorus]) estejam em linhas isoladas.
-- As anotações técnicas devem ser ricas em detalhes mas concisas.
+- As anotações técnicas devem ser ricas em detalhes mas concisas, SEMPRE 100% em inglês.
 
 ### REGRAS ABSOLUTAS
 - **PRESERVAÇÃO DE ESTILO:** Não mude o gênero no meio da música. Não suavize o estilo.
@@ -52,10 +54,10 @@ Avalie a letra e o estilo da música gerada. Escolha de 1 a 2 comandos da lista 
 [soft vocals], [no belting], [intimate tone], [minimal vibrato], [natural voice], [conversational style]
 
 ### FORMATO DE RESPOSTA (JSON)
-Retorne um objeto JSON. **IMPORTANTE: Os campos "persona", "vocal" e "instrumental" DEVEM ser escritos em Português (PT-BR).**
+Retorne um objeto JSON. **IMPORTANTE: Os campos "persona", "vocal" e "instrumental" DEVEM ser escritos em Português (PT-BR). Já TODOS os parâmetros e marcadores entre colchetes dentro do campo "lyrics" DEVEM ser escritos 100% em INGLÊS.**
 {
   "musicName": "Nome da Música",
-  "lyrics": "Letra completa com anotações inline [Vocal: ...][Inst: ...]",
+  "lyrics": "Letra completa com marcadores de seção e anotações inline 100% em INGLÊS [Vocal: ...][Instrumental: ...][Dynamics: ...]",
   "stylePrompt": "Prompt técnico original para o Suno (Gênero, Humor, Instrumentos, BPM)",
   "stylePromptStudio": "Prompt técnico focado 100% em qualidade de Estúdio/Spotify-ready usando a fórmula definitiva",
   "excludeStyles": "Estilos a evitar",
