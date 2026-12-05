@@ -1,5 +1,8 @@
 {
   "name": "Mestre Compositor",
   "description": "Agente de IA profissional para criação de letras e prompts musicais de elite.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
