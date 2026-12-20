@@ -1,4 +1,8 @@
 function extractErrorMessage(payload: unknown, status: number): string {
+  if (status === 504) {
+    return 'O servidor demorou mais que o esperado para responder (HTTP 504). Aguarde alguns segundos e clique em gerar novamente.';
+  }
+
   if (payload && typeof payload === 'object') {
     const record = payload as Record<string, unknown>;
     if (typeof record.error === 'string' && record.error.trim() !== '') {
@@ -47,6 +51,11 @@ export async function generateComposition(input: string, referenceLink?: string)
   try {
     data = rawText ? JSON.parse(rawText) : null;
   } catch {
+    if (response.status === 504) {
+      throw new Error(
+        'O servidor demorou mais que o esperado para responder (HTTP 504). Aguarde alguns segundos e clique em gerar novamente.'
+      );
+    }
     if (response.status === 403) {
       throw new Error(
         'Acesso bloqueado pelo servidor (HTTP 403). Recarregue a página e verifique se a sua chave da API Gemini está ativa em Settings > Secrets.'

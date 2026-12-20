@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 export const maxDuration = 60;
 
@@ -74,6 +74,40 @@ const CANDIDATE_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
 ];
+
+const TOTAL_BUDGET_MS = 48_000;
+const PRIMARY_MODEL_TIMEOUT_MS = 22_000;
+const FALLBACK_MODEL_TIMEOUT_MS = 16_000;
+const MIN_ATTEMPT_BUDGET_MS = 4_000;
+const RETRY_DELAY_MS = 800;
+
+let preferredVertexMode: boolean | null = null;
+
+class RequestTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new RequestTimeoutError(`REQUEST_TIMEOUT: ${label} excedeu ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
 
 function sanitizeErrorText(text: string): string {
   return text.replace(/(?:AIza|AQ\.)[0-9A-Za-z_-]+/g, '[API_KEY]');
@@ -150,6 +184,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const cleanApiKey = rawApiKey.trim().replace(/^["']|["']$/g, '').trim();
+  const startedAt = Date.now();
+  const getRemainingMs = () => TOTAL_BUDGET_MS - (Date.now() - startedAt);
 
   let finalInput = body.input;
   if (typeof body.referenceLink === 'string' && body.referenceLink.trim() !== '') {
@@ -157,7 +193,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     finalInput += `\n\n=== INSTRUÇÃO ESPECIAL DE REFERÊNCIA ===\nLink de Referência: ${sanitizedLink}\n\nA partir do LINK da música de referência fornecido, realize uma análise técnica exaustiva para extrair os seguintes parâmetros: Andamento (BPM), Tonalidade, Modo Musical (incluindo modos gregos se identificáveis), Estilo/Gênero, Estrutura Melódica e Composição.\n\nNa análise da letra, identifique a estrutura de rimas utilizada (perfeitas, parelhas, alternadas ou concatenadas). Caso algum dado técnico não possa ser inferido com total segurança, declare explicitamente a limitação.\n\nREGRAS DE PROTEÇÃO AUTORAL: É terminantemente proibido reproduzir trechos da letra original, melodias específicas, hooks, frases marcantes ou qualquer elemento que configure plágio ou derivação direta. A análise deve ser puramente técnica e abstrata.\n\nRESULTADO ESPERADO: Após o diagnóstico, gere um comando para a criação de uma nova música original. Esta nova obra deve ser inspirada apenas na atmosfera, energia e estrutura técnica da referência, garantindo uma composição inédita, segura e com identidade própria, sem qualquer imitação da obra original.`;
   }
 
-  const clientModes: Array<{ label: string; vertexai: boolean; models: string[] }> =
+  const baseModes: Array<{ label: string; vertexai: boolean; models: string[] }> =
     cleanApiKey.startsWith('AQ.')
       ? [
           { label: 'Gemini API', vertexai: false, models: CANDIDATE_MODELS },
@@ -169,9 +205,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ]
       : [{ label: 'Gemini API', vertexai: false, models: CANDIDATE_MODELS }];
 
+  const clientModes =
+    preferredVertexMode !== null && baseModes.length > 1
+      ? [...baseModes].sort((a, b) => Number(b.vertexai === preferredVertexMode) - Number(a.vertexai === preferredVertexMode))
+      : baseModes;
+
   let lastError: unknown = null;
 
   for (const mode of clientModes) {
+    if (getRemainingMs() < MIN_ATTEMPT_BUDGET_MS) {
+      break;
+    }
+
     const ai = new GoogleGenAI({
       apiKey: cleanApiKey,
       ...(mode.vertexai ? { vertexai: true } : {}),
@@ -183,48 +228,70 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
 
     for (const modelName of mode.models) {
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      if (getRemainingMs() < MIN_ATTEMPT_BUDGET_MS) {
+        break;
+      }
+
+      const maxAttempts = modelName === 'gemini-3.1-flash-lite' ? 2 : 1;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const remaining = getRemainingMs();
+        if (remaining < MIN_ATTEMPT_BUDGET_MS) {
+          break;
+        }
+
+        const perCallCap =
+          modelName === 'gemini-4-hydrogen' ? PRIMARY_MODEL_TIMEOUT_MS : FALLBACK_MODEL_TIMEOUT_MS;
+        const callTimeoutMs = Math.max(MIN_ATTEMPT_BUDGET_MS, Math.min(perCallCap, remaining - 1_000));
+
         try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [{ parts: [{ text: finalInput }] }],
-            config: {
-              systemInstruction: SYSTEM_INSTRUCTION,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  musicName: { type: Type.STRING },
-                  lyrics: { type: Type.STRING },
-                  stylePrompt: { type: Type.STRING },
-                  stylePromptStudio: { type: Type.STRING },
-                  excludeStyles: { type: Type.STRING },
-                  weirdness: { type: Type.INTEGER },
-                  styleInfluence: { type: Type.INTEGER },
-                  persona: { type: Type.STRING },
-                  productionSummary: {
-                    type: Type.OBJECT,
-                    properties: {
-                      vocal: { type: Type.STRING },
-                      instrumental: { type: Type.STRING },
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model: modelName,
+              contents: [{ parts: [{ text: finalInput }] }],
+              config: {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    musicName: { type: Type.STRING },
+                    lyrics: { type: Type.STRING },
+                    stylePrompt: { type: Type.STRING },
+                    stylePromptStudio: { type: Type.STRING },
+                    excludeStyles: { type: Type.STRING },
+                    weirdness: { type: Type.INTEGER },
+                    styleInfluence: { type: Type.INTEGER },
+                    persona: { type: Type.STRING },
+                    productionSummary: {
+                      type: Type.OBJECT,
+                      properties: {
+                        vocal: { type: Type.STRING },
+                        instrumental: { type: Type.STRING },
+                      },
+                      required: ['vocal', 'instrumental'],
                     },
-                    required: ['vocal', 'instrumental'],
                   },
+                  required: [
+                    'musicName',
+                    'lyrics',
+                    'stylePrompt',
+                    'stylePromptStudio',
+                    'excludeStyles',
+                    'weirdness',
+                    'styleInfluence',
+                    'persona',
+                    'productionSummary',
+                  ],
                 },
-                required: [
-                  'musicName',
-                  'lyrics',
-                  'stylePrompt',
-                  'stylePromptStudio',
-                  'excludeStyles',
-                  'weirdness',
-                  'styleInfluence',
-                  'persona',
-                  'productionSummary',
-                ],
               },
-            },
-          });
+            }),
+            callTimeoutMs,
+            `${mode.label}:${modelName}`
+          );
 
           const text = response.text;
           if (!text) {
@@ -233,6 +300,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
           const cleanJson = text.replace(/```json\n?|```/g, '').trim();
           const parsed = JSON.parse(cleanJson) as Record<string, unknown>;
+          preferredVertexMode = mode.vertexai;
           sendJson(res, 200, parsed);
           return;
         } catch (error) {
@@ -260,7 +328,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             errorMsg.includes('Quota exceeded') ||
             errorMsg.includes('RESOURCE_EXHAUSTED');
           if (isQuotaOrBusy) {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
+            if (getRemainingMs() > 8_000) {
+              await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+            }
             break;
           }
 
@@ -269,8 +339,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             errorMsg.includes('high demand') ||
             errorMsg.includes('UNAVAILABLE') ||
             errorMsg.includes('overloaded');
-          if (isTemporaryBusy && attempt === 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
+          if (isTemporaryBusy && attempt < maxAttempts && getRemainingMs() > 8_000) {
+            await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
             continue;
           }
 
@@ -303,6 +373,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         : JSON.stringify(lastError);
   const errorMessage = sanitizeErrorText(rawErrorMessage);
   console.error('Vercel Gemini Function Error:', errorMessage);
+
+  // Return 503 instead of 504 so Vercel does not replace our JSON error payload.
+  if (
+    errorMessage.includes('REQUEST_TIMEOUT') ||
+    errorMessage.includes('DEADLINE_EXCEEDED') ||
+    errorMessage.includes('timed out')
+  ) {
+    sendJson(res, 503, {
+      error:
+        'O modelo demorou mais que o esperado para responder. Aguarde alguns segundos e clique em gerar novamente.',
+    });
+    return;
+  }
 
   if (errorMessage.includes('CONSUMER_SUSPENDED') || errorMessage.includes('has been suspended')) {
     sendJson(res, 502, {
